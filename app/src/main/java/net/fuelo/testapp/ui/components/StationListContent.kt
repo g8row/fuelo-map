@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,6 +35,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -231,20 +238,48 @@ fun StationListContent(
                 )
             }
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(bottom = 24.dp),
-                modifier = Modifier.fillMaxWidth()
+            key(
+                uiState.listMode,
+                uiState.selectedFuel,
+                uiState.radiusKm,
+                uiState.selectedCity?.name,
+                uiState.listResetNonce
             ) {
-                items(uiState.listStations, key = { it.id }) { station ->
-                    StationRowItem(
-                        station = station,
-                        isCheapest = station.id == uiState.cheapestStationId,
-                        onClick = { onStationClick(station) }
-                    )
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(start = 72.dp)
-                    )
+                val listState = rememberLazyListState()
+                var userHasScrolled by remember { mutableStateOf(false) }
+
+                LaunchedEffect(listState.isScrollInProgress, listState.firstVisibleItemIndex) {
+                    if (listState.isScrollInProgress && listState.firstVisibleItemIndex > 0) {
+                        userHasScrolled = true
+                    } else if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                        userHasScrolled = false
+                    }
+                }
+
+                // Prevent Compose key-anchoring from jumping down when streaming prices re-sort the list
+                val orderSignature = uiState.listStations.take(5).map { it.id }
+                LaunchedEffect(orderSignature) {
+                    if (!userHasScrolled) {
+                        listState.scrollToItem(0)
+                    }
+                }
+
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(uiState.listStations, key = { it.id }) { station ->
+                        StationRowItem(
+                            station = station,
+                            isCheapest = station.id == uiState.cheapestStationId,
+                            onClick = { onStationClick(station) }
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.padding(start = 72.dp)
+                        )
+                    }
                 }
             }
         }
@@ -257,7 +292,6 @@ private fun StationRowItem(
     isCheapest: Boolean,
     onClick: () -> Unit
 ) {
-    val brandBg = Color(MarkerIconFactory.brandColor(station.logo))
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -265,21 +299,11 @@ private fun StationRowItem(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Brand badge
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(brandBg),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = MarkerIconFactory.brandShortCode(station.logo),
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-        }
+        // Real brand logo avatar (falls back to colored badge)
+        BrandLogoAvatar(
+            logo = station.logo,
+            size = 44.dp
+        )
 
         Spacer(modifier = Modifier.width(12.dp))
 

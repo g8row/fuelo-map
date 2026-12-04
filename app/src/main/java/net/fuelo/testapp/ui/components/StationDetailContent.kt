@@ -76,20 +76,10 @@ fun StationDetailContent(
                     contentDescription = "Back to list"
                 )
             }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(brandBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = MarkerIconFactory.brandShortCode(station.logo),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-            }
+            BrandLogoAvatar(
+                logo = station.logo,
+                size = 42.dp
+            )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(

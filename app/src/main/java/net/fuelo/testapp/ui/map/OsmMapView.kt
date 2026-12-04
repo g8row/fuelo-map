@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -19,6 +20,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import net.fuelo.testapp.data.BrandLogoLoader
 import net.fuelo.testapp.model.GeoBounds
 import net.fuelo.testapp.model.GeoPointData
 import net.fuelo.testapp.model.MapStation
@@ -75,7 +80,34 @@ fun OsmMapView(
 
     var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
     var loadedStyle by remember { mutableStateOf<Style?>(null) }
+    var logoVersion by remember { mutableIntStateOf(0) }
     val registeredIcons = remember { mutableSetOf<String>() }
+
+    // Prefetch brand logos for stations in view so map pills show real brand PNGs
+    LaunchedEffect(stations) {
+        val uniqueLogos = stations
+            .asSequence()
+            .filter { !it.isCluster }
+            .map { it.logo }
+            .distinct()
+            .filter { BrandLogoLoader.getCached(it) == null }
+            .toList()
+        if (uniqueLogos.isNotEmpty()) {
+            var loadedAny = false
+            coroutineScope {
+                uniqueLogos.map { slug ->
+                    async {
+                        if (BrandLogoLoader.loadLogo(context, slug) != null) {
+                            loadedAny = true
+                        }
+                    }
+                }.awaitAll()
+            }
+            if (loadedAny) {
+                logoVersion++
+            }
+        }
+    }
 
     val mapView = remember {
         MapLibre.getInstance(context.applicationContext)
@@ -182,7 +214,7 @@ fun OsmMapView(
     }
 
     // Update gas station & cluster markers
-    LaunchedEffect(loadedStyle, stations, selectedStationId, cheapestStationId, isDarkMap, accentColorInt) {
+    LaunchedEffect(loadedStyle, stations, selectedStationId, cheapestStationId, isDarkMap, accentColorInt, logoVersion) {
         val style = loadedStyle ?: return@LaunchedEffect
         val source = style.getSourceAs<GeoJsonSource>(STATIONS_SOURCE_ID) ?: return@LaunchedEffect
 
@@ -205,13 +237,15 @@ fun OsmMapView(
             } else {
                 val isCheapest = station.id == cheapestStationId
                 val isSelected = station.id == selectedStationId
+                val logoBmp = BrandLogoLoader.getCached(station.logo)
                 val key = MarkerIconFactory.stationIconKey(
                     logo = station.logo,
                     priceText = station.formattedPrice,
                     isCheapest = isCheapest,
                     isSelected = isSelected,
                     isDarkMap = isDarkMap,
-                    accentColor = accentColorInt
+                    accentColor = accentColorInt,
+                    hasLogoBitmap = logoBmp != null
                 )
                 if (registeredIcons.add(key)) {
                     style.addImage(
@@ -224,7 +258,8 @@ fun OsmMapView(
                             isSelected = isSelected,
                             isDarkMap = isDarkMap,
                             accentColor = accentColorInt,
-                            onAccentColor = onAccentColorInt
+                            onAccentColor = onAccentColorInt,
+                            logoBitmap = logoBmp
                         )
                     )
                 }

@@ -56,6 +56,7 @@ data class FueloUiState(
     val isLoadingMap: Boolean = false,
     val pricesLoadedCount: Int = 0,
     val pricesTotalCount: Int = 0,
+    val listResetNonce: Long = 0L,
     val errorMessage: String? = null
 ) {
     val anchorPoint: GeoPointData
@@ -333,7 +334,7 @@ class FueloViewModel(
     }
 
     private suspend fun fetchViewportStations(bounds: GeoBounds, zoom: Int) {
-        _uiState.update { it.copy(isLoadingMap = true, errorMessage = null) }
+        _uiState.update { it.copy(isLoadingMap = true, errorMessage = null, listResetNonce = System.nanoTime()) }
         val fuel = _uiState.value.selectedFuel
         val result = repository.fetchStationsInBounds(bounds, fuel, zoom)
         result.onSuccess { stations ->
@@ -357,7 +358,7 @@ class FueloViewModel(
     private fun loadAroundAnchor(anchor: GeoPointData, radiusKm: Double, zoom: Int) {
         mapFetchJob?.cancel()
         mapFetchJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingMap = true, errorMessage = null) }
+            _uiState.update { it.copy(isLoadingMap = true, errorMessage = null, listResetNonce = System.nanoTime()) }
             val bounds = boundsAroundPoint(anchor.lat, anchor.lon, radiusKm)
             val fuel = _uiState.value.selectedFuel
             val result = repository.fetchStationsInBounds(bounds, fuel, zoom)

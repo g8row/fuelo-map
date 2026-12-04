@@ -58,8 +58,9 @@ object MarkerIconFactory {
         isCheapest: Boolean,
         isSelected: Boolean,
         isDarkMap: Boolean,
-        accentColor: Int = Color.parseColor("#2563EB")
-    ): String = "st:$logo:${priceText ?: ""}:$isCheapest:$isSelected:$isDarkMap:$accentColor"
+        accentColor: Int = Color.parseColor("#2563EB"),
+        hasLogoBitmap: Boolean = false
+    ): String = "st:$logo:${priceText ?: ""}:$isCheapest:$isSelected:$isDarkMap:$accentColor:$hasLogoBitmap"
 
     fun createStationBitmap(
         context: Context,
@@ -69,9 +70,18 @@ object MarkerIconFactory {
         isSelected: Boolean,
         isDarkMap: Boolean = true,
         accentColor: Int = Color.parseColor("#2563EB"),
-        onAccentColor: Int = Color.WHITE
+        onAccentColor: Int = Color.WHITE,
+        logoBitmap: Bitmap? = null
     ): Bitmap {
-        val cacheKey = stationIconKey(logo, priceText, isCheapest, isSelected, isDarkMap, accentColor)
+        val cacheKey = stationIconKey(
+            logo = logo,
+            priceText = priceText,
+            isCheapest = isCheapest,
+            isSelected = isSelected,
+            isDarkMap = isDarkMap,
+            accentColor = accentColor,
+            hasLogoBitmap = logoBitmap != null
+        )
         cache.get(cacheKey)?.let { return it }
 
         val density = context.resources.displayMetrics.density
@@ -97,10 +107,17 @@ object MarkerIconFactory {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
 
-        val hasDot = priceText != null
-        val dotRadius = if (hasDot) 4.5f * density else 0f
-        val dotSpacing = if (hasDot) 5f * density else 0f
-        val padH = (if (isSelected) 11f else 9f) * density
+        val showLogoBadge = logoBitmap != null
+        val showDot = !showLogoBadge && priceText != null
+        val badgeSize = if (showLogoBadge) (if (isSelected) 20f else 18f) * density else 0f
+        val dotRadius = if (showDot) 4.5f * density else 0f
+        val leadingWidth = when {
+            showLogoBadge -> badgeSize + 5f * density
+            showDot -> dotRadius * 2 + 5f * density
+            else -> 0f
+        }
+        val padLeft = (if (showLogoBadge) 5.5f else if (isSelected) 11f else 9f) * density
+        val padRight = (if (isSelected) 11f else 9f) * density
         val padV = (if (isSelected) 7f else 5.5f) * density
         val pointerH = 6f * density
         val shadowPad = 3f * density
@@ -109,8 +126,8 @@ object MarkerIconFactory {
         val fm = textPaint.fontMetrics
         val textHeight = fm.descent - fm.ascent
 
-        val pillW = padH * 2 + textWidth + (if (hasDot) dotRadius * 2 + dotSpacing else 0f)
-        val pillH = padV * 2 + textHeight
+        val pillW = padLeft + padRight + textWidth + leadingWidth
+        val pillH = maxOf(padV * 2 + textHeight, if (showLogoBadge) badgeSize + 7f * density else 0f)
         val totalW = (pillW + shadowPad * 2).toInt().coerceAtLeast(1)
         val totalH = (pillH + pointerH + shadowPad * 2).toInt().coerceAtLeast(1)
 
@@ -157,13 +174,31 @@ object MarkerIconFactory {
         }
         canvas.drawRoundRect(rect, corner, corner, strokePaint)
 
-        var textX = rect.left + padH
-        if (hasDot) {
+        var textX = rect.left + padLeft
+        if (showLogoBadge && logoBitmap != null) {
+            val circleCx = textX + badgeSize / 2f
+            val circleCy = rect.centerY()
+            val circleBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+            }
+            canvas.drawCircle(circleCx, circleCy, badgeSize / 2f, circleBgPaint)
+
+            val inset = 2.5f * density
+            val dst = RectF(
+                circleCx - badgeSize / 2f + inset,
+                circleCy - badgeSize / 2f + inset,
+                circleCx + badgeSize / 2f - inset,
+                circleCy + badgeSize / 2f - inset
+            )
+            val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(logoBitmap, null, dst, bmpPaint)
+            textX += leadingWidth
+        } else if (showDot) {
             val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (isSelected || isCheapest) Color.WHITE else dotColor
             }
             canvas.drawCircle(textX + dotRadius, rect.centerY(), dotRadius, dotPaint)
-            textX += dotRadius * 2 + dotSpacing
+            textX += leadingWidth
         }
 
         val textY = rect.centerY() - (fm.ascent + fm.descent) / 2f
