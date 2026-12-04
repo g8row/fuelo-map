@@ -404,9 +404,22 @@ class FueloViewModel(
     private fun enrichPricesForCurrentList() {
         priceEnrichJob?.cancel()
         val fuel = _uiState.value.selectedFuel
-        val targets = _uiState.value.listStations
+
+        // Prioritize individual stations currently visible on the map (closest to viewport center),
+        // then any remaining stations in the active list so panning anywhere loads map price pills.
+        val viewportCenter = lastViewportBounds?.let { b ->
+            GeoPointData((b.latMin + b.latMax) / 2.0, (b.lonMin + b.lonMax) / 2.0)
+        } ?: _uiState.value.anchorPoint
+
+        val visibleMapStations = _uiState.value.mapStations
+            .asSequence()
             .filter { !it.isCluster }
+            .sortedBy { haversineKm(viewportCenter.lat, viewportCenter.lon, it.lat, it.lon) }
+
+        val targets = (visibleMapStations + _uiState.value.listStations.asSequence().filter { !it.isCluster })
+            .distinctBy { it.id }
             .take(MAX_PRICE_ENRICH_COUNT)
+            .toList()
 
         if (targets.isEmpty()) {
             _uiState.update { it.copy(pricesLoadedCount = 0, pricesTotalCount = 0) }
@@ -537,6 +550,6 @@ class FueloViewModel(
     }
 
     companion object {
-        private const val MAX_PRICE_ENRICH_COUNT = 28
+        private const val MAX_PRICE_ENRICH_COUNT = 36
     }
 }

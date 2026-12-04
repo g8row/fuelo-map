@@ -27,6 +27,8 @@ class FueloRepository {
 
     // Cache station details per (stationId, fuelType) to avoid redundant requests
     private val detailCache = ConcurrentHashMap<String, StationPriceDetail>()
+    // Cache full offered-fuel price list per stationId from fuelo.net/gasstation/id/{id}
+    private val allPricesCache = ConcurrentHashMap<Int, List<StationFuelPrice>>()
 
     fun getCachedDetail(stationId: Int, fuel: FuelType): StationPriceDetail? {
         return detailCache["$stationId:${fuel.apiKey}"]
@@ -141,20 +143,71 @@ class FueloRepository {
     suspend fun fetchAllFuelPricesForStation(
         stationId: Int,
         lang: String = "bg"
-    ): List<StationFuelPrice> = coroutineScope {
-        FuelType.entries.map { fuel ->
-            async {
-                val detail = fetchStationDetail(stationId, fuel, lang).getOrNull() ?: return@async null
-                val price = detail.price ?: return@async null
-                if (price <= 0.0) return@async null
-                StationFuelPrice(
-                    fuelType = fuel,
-                    label = detail.fuelLabel?.takeIf { it.isNotBlank() } ?: fuel.fullLabel,
-                    price = price,
-                    currency = detail.currency ?: "€"
-                )
+    ): List<StationFuelPrice> = withContext(Dispatchers.IO) {
+        allPricesCache[stationId]?.let { return@withContext it }
+
+        val parsed = runCatching {
+            val request = Request.Builder()
+                .url("https://fuelo.net/gasstation/id/$stationId?lang=$lang")
+                .header("User-Agent", USER_AGENT)
+                .get()
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList()
+                val html = response.body?.string().orEmpty()
+                parseStationPageFuelPrices(html)
             }
-        }.awaitAll().filterNotNull()
+        }.getOrDefault(emptyList())
+
+        if (parsed.isNotEmpty()) {
+            allPricesCache[stationId] = parsed
+        }
+        parsed
+    }
+
+    private fun parseStationPageFuelPrices(html: String): List<StationFuelPrice> {
+        val doc = Jsoup.parse(html)
+        val rows = doc.select("tr[itemtype*=schema.org/Product]")
+        val results = mutableListOf<StationFuelPrice>()
+
+        for (row in rows) {
+            val imgSrc = row.selectFirst("img[src*=/img/fuels/]")?.attr("src").orEmpty()
+            val fuelSlug = Regex("/img/fuels/[^/]+/([^./]+)\\.png")
+                .find(imgSrc)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.lowercase()
+
+            val fuelType = FuelType.entries.find { it.apiKey == fuelSlug } ?: continue
+            val label = row.selectFirst("[itemprop=name]")?.text()?.trim()
+                ?.takeIf { it.isNotBlank() } ?: fuelType.fullLabel
+
+            val priceEl = row.selectFirst("[itemprop=price]")
+            val priceStr = priceEl?.attr("content")?.takeIf { it.isNotBlank() }
+                ?: priceEl?.text()?.trim()
+            val price = priceStr?.replace(",", ".")?.toDoubleOrNull() ?: continue
+            if (price <= 0.0) continue
+
+            val rawCurr = row.selectFirst("[itemprop=priceCurrency]")?.attr("content")
+                ?.trim()?.lowercase().orEmpty()
+            val currency = when (rawCurr) {
+                "eur", "" -> "€"
+                "bgn" -> "лв."
+                "gbp" -> "£"
+                else -> rawCurr.uppercase()
+            }
+
+            results.add(
+                StationFuelPrice(
+                    fuelType = fuelType,
+                    label = label,
+                    price = price,
+                    currency = currency
+                )
+            )
+        }
+        return results
     }
 
     private fun parseInfowindowHtml(stationId: Int, html: String): StationPriceDetail {
