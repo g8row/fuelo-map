@@ -38,7 +38,11 @@ fun BrandLogoAvatar(
         initialValue = BrandLogoLoader.getCached(logo),
         key1 = logo
     ) {
-        if (value == null) {
+        val cached = BrandLogoLoader.getCached(logo)
+        if (cached != null) {
+            value = cached
+        } else {
+            value = null
             value = BrandLogoLoader.loadLogo(context, logo)
         }
     }
