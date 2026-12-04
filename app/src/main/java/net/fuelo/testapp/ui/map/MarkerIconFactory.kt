@@ -175,7 +175,7 @@ object MarkerIconFactory {
         canvas.drawRoundRect(rect, corner, corner, strokePaint)
 
         var textX = rect.left + padLeft
-        if (showLogoBadge && logoBitmap != null) {
+        if (logoBitmap != null) {
             val circleCx = textX + badgeSize / 2f
             val circleCy = rect.centerY()
             val circleBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

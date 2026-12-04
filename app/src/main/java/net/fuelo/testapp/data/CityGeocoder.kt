@@ -3,18 +3,13 @@ package net.fuelo.testapp.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.fuelo.testapp.model.CityOption
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
 
 class CityGeocoder {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .build()
+    private val client get() = HttpClientProvider.client
 
     suspend fun searchCity(query: String): Result<List<CityOption>> = withContext(Dispatchers.IO) {
         runCatching {

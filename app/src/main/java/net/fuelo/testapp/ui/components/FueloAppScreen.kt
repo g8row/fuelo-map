@@ -31,10 +31,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetScaffoldState
 import androidx.compose.material3.rememberStandardBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -48,6 +52,7 @@ import net.fuelo.testapp.model.FuelType
 import net.fuelo.testapp.model.GeoBounds
 import net.fuelo.testapp.model.ListMode
 import net.fuelo.testapp.model.MapStation
+import net.fuelo.testapp.model.SortOrder
 import net.fuelo.testapp.ui.FueloUiState
 import net.fuelo.testapp.ui.map.OsmMapView
 
@@ -58,11 +63,12 @@ fun FueloAppScreen(
     foldingFeature: FoldingFeature?,
     isDarkMap: Boolean,
     onToggleDarkMap: () -> Unit,
-    onViewportChanged: (GeoBounds, Int) -> Unit,
+    onViewportChanged: (GeoBounds, Int, Boolean) -> Unit,
     onStationClick: (MapStation) -> Unit,
     onClearSelectedStation: () -> Unit,
     onFuelSelected: (FuelType) -> Unit,
     onModeSelected: (ListMode) -> Unit,
+    onSortOrderSelected: (SortOrder) -> Unit,
     onRadiusSelected: (Double) -> Unit,
     onCityQueryChanged: (String) -> Unit,
     onSearchActiveChanged: (Boolean) -> Unit,
@@ -84,10 +90,34 @@ fun FueloAppScreen(
 
     val useSideBySide = isBookModeFold || screenWidthDp >= 600
 
+    // Keep the MapLibre MapView alive across fold/unfold posture changes via movableContentOf
+    val latestUiState = rememberUpdatedState(uiState)
+    val latestIsDarkMap = rememberUpdatedState(isDarkMap)
+    val latestOnViewportChanged = rememberUpdatedState(onViewportChanged)
+    val latestOnStationClick = rememberUpdatedState(onStationClick)
+
+    val sharedMap = remember {
+        movableContentOf {
+            OsmMapView(
+                stations = latestUiState.value.mapStations,
+                selectedStationId = latestUiState.value.selectedStation?.id,
+                cheapestStationId = latestUiState.value.cheapestStationId,
+                userLocation = latestUiState.value.userLocation,
+                cameraCommand = latestUiState.value.cameraCommand,
+                isDarkMap = latestIsDarkMap.value,
+                onViewportChanged = { bounds, zoom, userGesture ->
+                    latestOnViewportChanged.value(bounds, zoom, userGesture)
+                },
+                onStationClick = { station -> latestOnStationClick.value(station) },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+
     when {
-        isTabletopFold && foldingFeature != null -> {
+        isTabletopFold -> {
             // Tabletop foldable posture: Map on top half, station sheet on bottom half
-            val foldTopDp = with(density) { foldingFeature.bounds.top.toDp() }
+            val foldTopDp = with(density) { foldingFeature!!.bounds.top.toDp() }
             val foldHeightDp = with(density) { foldingFeature.bounds.height().toDp() }
 
             Column(modifier = Modifier.fillMaxSize()) {
@@ -102,8 +132,7 @@ fun FueloAppScreen(
                         onToggleDarkMap = onToggleDarkMap,
                         showTopSearch = true,
                         fabBottomPadding = 16.dp,
-                        onViewportChanged = onViewportChanged,
-                        onStationClick = onStationClick,
+                        mapContent = sharedMap,
                         onFuelSelected = onFuelSelected,
                         onCityQueryChanged = onCityQueryChanged,
                         onSearchActiveChanged = onSearchActiveChanged,
@@ -131,6 +160,7 @@ fun FueloAppScreen(
                     SheetBodyContent(
                         uiState = uiState,
                         onModeSelected = onModeSelected,
+                        onSortOrderSelected = onSortOrderSelected,
                         onRadiusSelected = onRadiusSelected,
                         onCitySelected = onCitySelected,
                         onStationClick = onStationClick,
@@ -142,13 +172,13 @@ fun FueloAppScreen(
 
         useSideBySide -> {
             // Unfolded foldable / tablet / landscape: Google Maps two-pane layout
-            val leftPaneWidth = if (isBookModeFold && foldingFeature != null) {
-                with(density) { foldingFeature.bounds.left.toDp() }.coerceIn(300.dp, 420.dp)
+            val leftPaneWidth = if (isBookModeFold) {
+                with(density) { foldingFeature!!.bounds.left.toDp() }.coerceIn(300.dp, 420.dp)
             } else {
                 (screenWidthDp * 0.42f).dp.coerceIn(300.dp, 380.dp)
             }
-            val hingeGap = if (isBookModeFold && foldingFeature != null) {
-                with(density) { foldingFeature.bounds.width().toDp() }
+            val hingeGap = if (isBookModeFold) {
+                with(density) { foldingFeature!!.bounds.width().toDp() }
             } else {
                 0.dp
             }
@@ -185,6 +215,7 @@ fun FueloAppScreen(
                         SheetBodyContent(
                             uiState = uiState,
                             onModeSelected = onModeSelected,
+                            onSortOrderSelected = onSortOrderSelected,
                             onRadiusSelected = onRadiusSelected,
                             onCitySelected = onCitySelected,
                             onStationClick = onStationClick,
@@ -215,8 +246,7 @@ fun FueloAppScreen(
                         onToggleDarkMap = onToggleDarkMap,
                         showTopSearch = false,
                         fabBottomPadding = 24.dp,
-                        onViewportChanged = onViewportChanged,
-                        onStationClick = onStationClick,
+                        mapContent = sharedMap,
                         onFuelSelected = onFuelSelected,
                         onCityQueryChanged = onCityQueryChanged,
                         onSearchActiveChanged = onSearchActiveChanged,
@@ -259,6 +289,7 @@ fun FueloAppScreen(
                         SheetBodyContent(
                             uiState = uiState,
                             onModeSelected = onModeSelected,
+                            onSortOrderSelected = onSortOrderSelected,
                             onRadiusSelected = onRadiusSelected,
                             onCitySelected = onCitySelected,
                             onStationClick = onStationClick,
@@ -273,8 +304,7 @@ fun FueloAppScreen(
                     onToggleDarkMap = onToggleDarkMap,
                     showTopSearch = true,
                     fabBottomPadding = 206.dp,
-                    onViewportChanged = onViewportChanged,
-                    onStationClick = onStationClick,
+                    mapContent = sharedMap,
                     onFuelSelected = onFuelSelected,
                     onCityQueryChanged = onCityQueryChanged,
                     onSearchActiveChanged = onSearchActiveChanged,
@@ -294,8 +324,7 @@ private fun MapWithFloatingControls(
     onToggleDarkMap: () -> Unit,
     showTopSearch: Boolean,
     fabBottomPadding: androidx.compose.ui.unit.Dp,
-    onViewportChanged: (GeoBounds, Int) -> Unit,
-    onStationClick: (MapStation) -> Unit,
+    mapContent: @Composable () -> Unit,
     onFuelSelected: (FuelType) -> Unit,
     onCityQueryChanged: (String) -> Unit,
     onSearchActiveChanged: (Boolean) -> Unit,
@@ -304,17 +333,24 @@ private fun MapWithFloatingControls(
     onRefreshClick: () -> Unit
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
-        OsmMapView(
-            stations = uiState.mapStations,
-            selectedStationId = uiState.selectedStation?.id,
-            cheapestStationId = uiState.cheapestStationId,
-            userLocation = uiState.userLocation,
-            cameraCommand = uiState.cameraCommand,
-            isDarkMap = isDarkMap,
-            onViewportChanged = onViewportChanged,
-            onStationClick = onStationClick,
-            modifier = Modifier.fillMaxSize()
-        )
+        mapContent()
+
+        // Subtle OSM / OpenFreeMap attribution (ODbL compliant)
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .navigationBarsPadding()
+                .padding(start = 10.dp, bottom = fabBottomPadding),
+            shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+        ) {
+            Text(
+                text = "© OpenStreetMap",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
 
         if (showTopSearch) {
             TopSearchAndFilters(
@@ -392,6 +428,7 @@ private fun MapWithFloatingControls(
 private fun SheetBodyContent(
     uiState: FueloUiState,
     onModeSelected: (ListMode) -> Unit,
+    onSortOrderSelected: (SortOrder) -> Unit,
     onRadiusSelected: (Double) -> Unit,
     onCitySelected: (CityOption) -> Unit,
     onStationClick: (MapStation) -> Unit,
@@ -413,6 +450,7 @@ private fun SheetBodyContent(
         StationListContent(
             uiState = uiState,
             onModeSelected = onModeSelected,
+            onSortOrderSelected = onSortOrderSelected,
             onRadiusSelected = onRadiusSelected,
             onCitySelected = onCitySelected,
             onStationClick = onStationClick,

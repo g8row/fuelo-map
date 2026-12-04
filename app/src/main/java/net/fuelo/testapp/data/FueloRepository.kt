@@ -1,9 +1,6 @@
 package net.fuelo.testapp.data
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import net.fuelo.testapp.model.FuelType
 import net.fuelo.testapp.model.GeoBounds
@@ -11,27 +8,35 @@ import net.fuelo.testapp.model.MapStation
 import net.fuelo.testapp.model.StationFuelPrice
 import net.fuelo.testapp.model.StationPriceDetail
 import okhttp3.FormBody
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
 class FueloRepository {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .build()
+    private data class TimedEntry<T>(
+        val value: T,
+        val fetchedAtMs: Long = System.currentTimeMillis()
+    ) {
+        fun isFresh(): Boolean = (System.currentTimeMillis() - fetchedAtMs) < CACHE_TTL_MS
+    }
 
-    // Cache station details per (stationId, fuelType) to avoid redundant requests
-    private val detailCache = ConcurrentHashMap<String, StationPriceDetail>()
-    // Cache full offered-fuel price list per stationId from fuelo.net/gasstation/id/{id}
-    private val allPricesCache = ConcurrentHashMap<Int, List<StationFuelPrice>>()
+    private val client get() = HttpClientProvider.client
+
+    // Cache station details per (stationId, fuelType) with TTL
+    private val detailCache = ConcurrentHashMap<String, TimedEntry<StationPriceDetail>>()
+    // Cache full offered-fuel price list per stationId with TTL
+    private val allPricesCache = ConcurrentHashMap<Int, TimedEntry<List<StationFuelPrice>>>()
 
     fun getCachedDetail(stationId: Int, fuel: FuelType): StationPriceDetail? {
-        return detailCache["$stationId:${fuel.apiKey}"]
+        val entry = detailCache["$stationId:${fuel.apiKey}"] ?: return null
+        return if (entry.isFresh()) entry.value else null
+    }
+
+    fun clearCaches() {
+        detailCache.clear()
+        allPricesCache.clear()
     }
 
     suspend fun fetchStationsInBounds(
@@ -108,7 +113,7 @@ class FueloRepository {
         lang: String = "bg"
     ): Result<StationPriceDetail> = withContext(Dispatchers.IO) {
         val cacheKey = "$stationId:${fuel.apiKey}"
-        detailCache[cacheKey]?.let { return@withContext Result.success(it) }
+        detailCache[cacheKey]?.takeIf { it.isFresh() }?.let { return@withContext Result.success(it.value) }
 
         runCatching {
             val form = FormBody.Builder()
@@ -134,7 +139,7 @@ class FueloRepository {
                 }
                 val html = json.optString("text", "")
                 val parsed = parseInfowindowHtml(stationId, html)
-                detailCache[cacheKey] = parsed
+                detailCache[cacheKey] = TimedEntry(parsed)
                 parsed
             }
         }
@@ -144,7 +149,7 @@ class FueloRepository {
         stationId: Int,
         lang: String = "bg"
     ): List<StationFuelPrice> = withContext(Dispatchers.IO) {
-        allPricesCache[stationId]?.let { return@withContext it }
+        allPricesCache[stationId]?.takeIf { it.isFresh() }?.let { return@withContext it.value }
 
         val parsed = runCatching {
             val request = Request.Builder()
@@ -161,7 +166,7 @@ class FueloRepository {
         }.getOrDefault(emptyList())
 
         if (parsed.isNotEmpty()) {
-            allPricesCache[stationId] = parsed
+            allPricesCache[stationId] = TimedEntry(parsed)
         }
         parsed
     }
@@ -278,5 +283,6 @@ class FueloRepository {
 
     companion object {
         private const val USER_AGENT = "FueloMapTest/1.0"
+        private const val CACHE_TTL_MS = 30L * 60L * 1000L
     }
 }

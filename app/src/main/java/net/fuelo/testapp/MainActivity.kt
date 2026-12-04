@@ -1,9 +1,11 @@
 package net.fuelo.testapp
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -35,8 +37,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         locationHelper = LocationHelper(this)
 
+        val prefs = getSharedPreferences("fuelo_prefs", Context.MODE_PRIVATE)
+
         setContent {
-            var isDarkMap by remember { mutableStateOf(true) }
+            var isDarkMap by remember { mutableStateOf(prefs.getBoolean("dark_map", true)) }
 
             SideEffect {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -47,6 +51,13 @@ class MainActivity : ComponentActivity() {
             FueloTheme(darkTheme = isDarkMap, dynamicColor = true) {
                 val vm: FueloViewModel = viewModel()
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
+
+                BackHandler(enabled = uiState.isSearchActive || uiState.selectedStation != null) {
+                    when {
+                        uiState.isSearchActive -> vm.onSearchActiveChanged(false)
+                        uiState.selectedStation != null -> vm.clearSelectedStation()
+                    }
+                }
 
                 var foldingFeature by remember { mutableStateOf<FoldingFeature?>(null) }
 
@@ -105,12 +116,16 @@ class MainActivity : ComponentActivity() {
                     uiState = uiState,
                     foldingFeature = foldingFeature,
                     isDarkMap = isDarkMap,
-                    onToggleDarkMap = { isDarkMap = !isDarkMap },
+                    onToggleDarkMap = {
+                        isDarkMap = !isDarkMap
+                        prefs.edit().putBoolean("dark_map", isDarkMap).apply()
+                    },
                     onViewportChanged = vm::onMapViewportChanged,
                     onStationClick = vm::onStationClicked,
                     onClearSelectedStation = vm::clearSelectedStation,
                     onFuelSelected = vm::onFuelSelected,
                     onModeSelected = vm::onModeSelected,
+                    onSortOrderSelected = vm::onSortOrderSelected,
                     onRadiusSelected = vm::onRadiusSelected,
                     onCityQueryChanged = vm::onCityQueryChanged,
                     onSearchActiveChanged = vm::onSearchActiveChanged,
@@ -128,7 +143,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     },
-                    onRefreshClick = vm::refreshCurrentMode
+                    onRefreshClick = vm::forceRefresh
                 )
             }
         }

@@ -20,11 +20,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.LocalGasStation
 import androidx.compose.material.icons.rounded.LocationCity
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.Radar
-import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -52,6 +53,7 @@ import net.fuelo.testapp.model.CityOption
 import net.fuelo.testapp.model.DEFAULT_BULGARIAN_CITIES
 import net.fuelo.testapp.model.ListMode
 import net.fuelo.testapp.model.MapStation
+import net.fuelo.testapp.model.SortOrder
 import net.fuelo.testapp.ui.FueloUiState
 import net.fuelo.testapp.ui.map.MarkerIconFactory
 import java.util.Locale
@@ -62,6 +64,7 @@ private val RADIUS_OPTIONS = listOf(2.0, 5.0, 10.0, 25.0, 50.0)
 fun StationListContent(
     uiState: FueloUiState,
     onModeSelected: (ListMode) -> Unit,
+    onSortOrderSelected: (SortOrder) -> Unit,
     onRadiusSelected: (Double) -> Unit,
     onCitySelected: (CityOption) -> Unit,
     onStationClick: (MapStation) -> Unit,
@@ -78,10 +81,10 @@ fun StationListContent(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 val title = when (uiState.listMode) {
-                    ListMode.NEARBY -> "Nearby gas stations"
-                    ListMode.CHEAPEST_NEARBY -> "Cheapest nearby (5 km)"
-                    ListMode.CHEAPEST_RADIUS -> "Cheapest within ${uiState.radiusKm.toInt()} km"
-                    ListMode.CITY -> "Cheapest in ${uiState.selectedCity?.name ?: "City"}"
+                    ListMode.MAP_VIEW -> "Stations in map view"
+                    ListMode.NEARBY -> "Nearby stations (5 km)"
+                    ListMode.RADIUS -> "Stations within ${uiState.radiusKm.toInt()} km"
+                    ListMode.CITY -> "Stations in ${uiState.selectedCity?.name ?: "City"}"
                 }
                 Text(
                     text = title,
@@ -97,26 +100,58 @@ fun StationListContent(
                 )
             }
 
-            val cheapest = uiState.listStations.find { it.id == uiState.cheapestStationId }
-            if (cheapest?.formattedPrice != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val cheapest = uiState.listStations.find { it.id == uiState.cheapestStationId }
+                if (cheapest?.formattedPrice != null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = "Best ${cheapest.formattedPrice}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+
+                // Compact Sort toggle pill (Cheapest / Closest)
+                val nextSort = if (uiState.sortOrder == SortOrder.CHEAPEST) SortOrder.CLOSEST else SortOrder.CHEAPEST
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.clickable { onSortOrderSelected(nextSort) }
                 ) {
-                    Text(
-                        text = "Best ${cheapest.formattedPrice}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = "Sort order",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = uiState.sortOrder.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Mode switcher pills (Nearby / Cheapest / In Radius / City)
+        // Scope switcher pills (In View / Nearby / In Radius / City)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -124,9 +159,9 @@ fun StationListContent(
             items(ListMode.entries) { mode ->
                 val selected = mode == uiState.listMode
                 val icon = when (mode) {
+                    ListMode.MAP_VIEW -> Icons.Rounded.Map
                     ListMode.NEARBY -> Icons.Rounded.NearMe
-                    ListMode.CHEAPEST_NEARBY -> Icons.Rounded.Savings
-                    ListMode.CHEAPEST_RADIUS -> Icons.Rounded.Radar
+                    ListMode.RADIUS -> Icons.Rounded.Radar
                     ListMode.CITY -> Icons.Rounded.LocationCity
                 }
                 FilterChip(
@@ -150,8 +185,8 @@ fun StationListContent(
             }
         }
 
-        // Radius selector when in CHEAPEST_RADIUS mode
-        if (uiState.listMode == ListMode.CHEAPEST_RADIUS) {
+        // Radius selector when in RADIUS mode
+        if (uiState.listMode == ListMode.RADIUS) {
             Spacer(modifier = Modifier.height(4.dp))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -232,7 +267,11 @@ fun StationListContent(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Zoom in on the map or pick a city/radius to see stations.",
+                    text = if (uiState.hasOnlyClustersInView) {
+                        "Zoom in on the map (or tap a cluster) to list individual stations in this area."
+                    } else {
+                        "No stations in this view. Pan or zoom out, or pick a city/radius."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -240,6 +279,7 @@ fun StationListContent(
         } else {
             key(
                 uiState.listMode,
+                uiState.sortOrder,
                 uiState.selectedFuel,
                 uiState.radiusKm,
                 uiState.selectedCity?.name,

@@ -65,7 +65,7 @@ fun OsmMapView(
     userLocation: GeoPointData?,
     cameraCommand: CameraCommand?,
     isDarkMap: Boolean,
-    onViewportChanged: (GeoBounds, Int) -> Unit,
+    onViewportChanged: (GeoBounds, Int, Boolean) -> Unit,
     onStationClick: (MapStation) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -129,6 +129,12 @@ fun OsmMapView(
                     .zoom(13.0)
                     .build()
 
+                var lastMoveWasUserGesture = false
+                map.addOnCameraMoveStartedListener { reason ->
+                    lastMoveWasUserGesture =
+                        reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE
+                }
+
                 map.addOnCameraIdleListener {
                     val region = map.projection.visibleRegion.latLngBounds
                     val bounds = GeoBounds(
@@ -139,7 +145,9 @@ fun OsmMapView(
                     )
                     // MapLibre zoom is ~0.5-1.0 lower than OSM 256px zoom for equivalent scale
                     val effectiveZoom = (map.cameraPosition.zoom + 1.0).toInt().coerceIn(5, 19)
-                    currentOnViewportChanged(bounds, effectiveZoom)
+                    val userInitiated = lastMoveWasUserGesture
+                    lastMoveWasUserGesture = false
+                    currentOnViewportChanged(bounds, effectiveZoom, userInitiated)
                 }
 
                 map.addOnMapClickListener { latLng ->
@@ -218,6 +226,7 @@ fun OsmMapView(
         val style = loadedStyle ?: return@LaunchedEffect
         val source = style.getSourceAs<GeoJsonSource>(STATIONS_SOURCE_ID) ?: return@LaunchedEffect
 
+        val activeIconKeys = HashSet<String>(stations.size)
         val features = ArrayList<Feature>(stations.size)
         for (station in stations) {
             val iconKey = if (station.isCluster) {
@@ -265,6 +274,7 @@ fun OsmMapView(
                 }
                 key
             }
+            activeIconKeys.add(iconKey)
 
             val zOrder = when {
                 station.id == selectedStationId -> 3
@@ -282,6 +292,15 @@ fun OsmMapView(
         }
 
         source.setGeoJson(FeatureCollection.fromFeatures(features))
+
+        // Prune unused GPU sprite images if atlas grows large during long panning sessions
+        if (registeredIcons.size > 120) {
+            val staleKeys = registeredIcons.filter { it !in activeIconKeys }
+            for (stale in staleKeys) {
+                style.removeImage(stale)
+                registeredIcons.remove(stale)
+            }
+        }
     }
 
     // Animate camera on explicit commands (My Location, City jump, Station tap, Cluster tap)

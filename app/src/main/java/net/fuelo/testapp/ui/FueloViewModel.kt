@@ -23,10 +23,12 @@ import net.fuelo.testapp.model.GeoBounds
 import net.fuelo.testapp.model.GeoPointData
 import net.fuelo.testapp.model.ListMode
 import net.fuelo.testapp.model.MapStation
+import net.fuelo.testapp.model.SortOrder
 import net.fuelo.testapp.model.StationFuelPrice
 import net.fuelo.testapp.model.StationPriceDetail
 import net.fuelo.testapp.model.boundsAroundPoint
 import net.fuelo.testapp.model.haversineKm
+import java.util.concurrent.ConcurrentHashMap
 
 data class CameraCommand(
     val lat: Double,
@@ -37,7 +39,8 @@ data class CameraCommand(
 
 data class FueloUiState(
     val selectedFuel: FuelType = FuelType.GASOLINE,
-    val listMode: ListMode = ListMode.NEARBY,
+    val listMode: ListMode = ListMode.MAP_VIEW,
+    val sortOrder: SortOrder = SortOrder.CHEAPEST,
     val radiusKm: Double = 10.0,
     val userLocation: GeoPointData? = null,
     val hasLocationPermission: Boolean = false,
@@ -48,6 +51,7 @@ data class FueloUiState(
     val isSearchActive: Boolean = false,
     val mapStations: List<MapStation> = emptyList(),
     val listStations: List<MapStation> = emptyList(),
+    val hasOnlyClustersInView: Boolean = false,
     val cheapestStationId: Int? = null,
     val selectedStation: MapStation? = null,
     val selectedStationAllPrices: List<StationFuelPrice> = emptyList(),
@@ -89,8 +93,9 @@ class FueloViewModel(
     private var priceEnrichJob: Job? = null
     private var citySearchJob: Job? = null
     private var allPricesJob: Job? = null
+    private var singleDetailJob: Job? = null
 
-    private val detailMap = mutableMapOf<Int, StationPriceDetail>()
+    private val detailMap = ConcurrentHashMap<Int, StationPriceDetail>()
     private var rawMapStations: List<MapStation> = emptyList()
     private var rawRadiusStations: List<MapStation> = emptyList()
 
@@ -139,19 +144,43 @@ class FueloViewModel(
         loadAroundAnchor(target, radiusKm = currentEffectiveRadius(), zoom = 14)
     }
 
-    fun onMapViewportChanged(bounds: GeoBounds, zoom: Int) {
+    fun onMapViewportChanged(bounds: GeoBounds, zoom: Int, isUserGesture: Boolean) {
         lastViewportBounds = bounds
         lastViewportZoom = zoom
 
+        // Option A (live auto-sync): manual panning/zooming switches scope to Map View
+        // so the sidebar strictly mirrors what is inside the viewfinder.
+        if (isUserGesture && _uiState.value.listMode != ListMode.MAP_VIEW) {
+            _uiState.update {
+                it.copy(
+                    listMode = ListMode.MAP_VIEW,
+                    listResetNonce = System.nanoTime()
+                )
+            }
+        }
+
         mapFetchJob?.cancel()
         mapFetchJob = viewModelScope.launch {
-            delay(350L)
+            delay(320L)
             fetchViewportStations(bounds, zoom)
         }
     }
 
+    fun onSortOrderSelected(sortOrder: SortOrder) {
+        if (sortOrder == _uiState.value.sortOrder) return
+        _uiState.update {
+            it.copy(
+                sortOrder = sortOrder,
+                listResetNonce = System.nanoTime()
+            )
+        }
+        recomputeStationLists()
+    }
+
     fun onFuelSelected(fuel: FuelType) {
         if (fuel == _uiState.value.selectedFuel) return
+        priceEnrichJob?.cancel()
+        singleDetailJob?.cancel()
         detailMap.clear()
         _uiState.update {
             it.copy(
@@ -183,6 +212,19 @@ class FueloViewModel(
         }
         if (mode == ListMode.CITY) {
             _uiState.value.selectedCity?.let { jumpToCity(it) }
+        } else if (mode == ListMode.NEARBY) {
+            val anchor = _uiState.value.userLocation ?: FueloUiState.DEFAULT_ANCHOR
+            _uiState.update {
+                it.copy(cameraCommand = CameraCommand(anchor.lat, anchor.lon, 13.5))
+            }
+            loadAroundAnchor(anchor, radiusKm = 5.0, zoom = 16)
+        } else if (mode == ListMode.RADIUS) {
+            val anchor = _uiState.value.userLocation ?: FueloUiState.DEFAULT_ANCHOR
+            val r = _uiState.value.radiusKm
+            _uiState.update {
+                it.copy(cameraCommand = CameraCommand(anchor.lat, anchor.lon, zoomForRadius(r)))
+            }
+            loadAroundAnchor(anchor, radiusKm = r, zoom = 16)
         } else {
             refreshCurrentMode()
         }
@@ -289,10 +331,20 @@ class FueloViewModel(
         }
     }
 
+    fun forceRefresh() {
+        repository.clearCaches()
+        detailMap.clear()
+        refreshCurrentMode()
+        _uiState.value.selectedStation?.let {
+            loadSingleStationDetail(it.id)
+            loadAllPricesForSelectedStation(it.id)
+        }
+    }
+
     fun refreshCurrentMode() {
         val state = _uiState.value
         when (state.listMode) {
-            ListMode.NEARBY -> {
+            ListMode.MAP_VIEW -> {
                 val bounds = lastViewportBounds
                 if (bounds != null) {
                     mapFetchJob?.cancel()
@@ -303,11 +355,13 @@ class FueloViewModel(
                     loadAroundAnchor(state.anchorPoint, radiusKm = 5.0, zoom = 15)
                 }
             }
-            ListMode.CHEAPEST_NEARBY -> {
-                loadAroundAnchor(state.anchorPoint, radiusKm = 5.0, zoom = 16)
+            ListMode.NEARBY -> {
+                val anchor = state.userLocation ?: FueloUiState.DEFAULT_ANCHOR
+                loadAroundAnchor(anchor, radiusKm = 5.0, zoom = 16)
             }
-            ListMode.CHEAPEST_RADIUS -> {
-                loadAroundAnchor(state.anchorPoint, radiusKm = state.radiusKm, zoom = 16)
+            ListMode.RADIUS -> {
+                val anchor = state.userLocation ?: FueloUiState.DEFAULT_ANCHOR
+                loadAroundAnchor(anchor, radiusKm = state.radiusKm, zoom = 16)
             }
             ListMode.CITY -> {
                 val city = state.selectedCity ?: DEFAULT_BULGARIAN_CITIES.first()
@@ -318,9 +372,9 @@ class FueloViewModel(
 
     private fun currentEffectiveRadius(): Double {
         return when (_uiState.value.listMode) {
+            ListMode.MAP_VIEW -> 5.0
             ListMode.NEARBY -> 5.0
-            ListMode.CHEAPEST_NEARBY -> 5.0
-            ListMode.CHEAPEST_RADIUS -> _uiState.value.radiusKm
+            ListMode.RADIUS -> _uiState.value.radiusKm
             ListMode.CITY -> _uiState.value.selectedCity?.radiusKm ?: 12.0
         }
     }
@@ -339,9 +393,6 @@ class FueloViewModel(
         val result = repository.fetchStationsInBounds(bounds, fuel, zoom)
         result.onSuccess { stations ->
             rawMapStations = stations
-            if (_uiState.value.listMode == ListMode.NEARBY) {
-                rawRadiusStations = stations.filter { !it.isCluster }
-            }
             _uiState.update { it.copy(isLoadingMap = false) }
             recomputeStationLists()
             enrichPricesForCurrentList()
@@ -384,8 +435,10 @@ class FueloViewModel(
 
     private fun loadSingleStationDetail(stationId: Int) {
         val fuel = _uiState.value.selectedFuel
-        viewModelScope.launch {
+        singleDetailJob?.cancel()
+        singleDetailJob = viewModelScope.launch {
             val res = repository.fetchStationDetail(stationId, fuel)
+            if (_uiState.value.selectedFuel != fuel) return@launch
             res.onSuccess { detail ->
                 detailMap[stationId] = detail
                 recomputeStationLists()
@@ -443,6 +496,7 @@ class FueloViewModel(
                     async {
                         semaphore.withPermit {
                             val res = repository.fetchStationDetail(station.id, fuel)
+                            if (_uiState.value.selectedFuel != fuel) return@withPermit
                             res.onSuccess { detail ->
                                 detailMap[station.id] = detail
                             }
@@ -481,52 +535,53 @@ class FueloViewModel(
             if (s.isCluster) s else mergeWithDetails(s, anchor)
         }
 
-        val sourceForList = when (state.listMode) {
+        val rawForScope = when (state.listMode) {
+            ListMode.MAP_VIEW -> {
+                val bounds = lastViewportBounds
+                rawMapStations
+                    .filter { !it.isCluster }
+                    .filter { bounds == null || bounds.contains(it.lat, it.lon) }
+                    .distinctBy { it.id }
+                    .map { mergeWithDetails(it, anchor) }
+            }
             ListMode.NEARBY -> {
-                val combined = (rawMapStations + rawRadiusStations)
+                val gps = state.userLocation ?: FueloUiState.DEFAULT_ANCHOR
+                (rawRadiusStations + rawMapStations)
                     .filter { !it.isCluster }
                     .distinctBy { it.id }
-                combined.map { mergeWithDetails(it, anchor) }
-                    .sortedBy { it.distanceKm ?: Double.MAX_VALUE }
-            }
-            ListMode.CHEAPEST_NEARBY -> {
-                val combined = (rawRadiusStations + rawMapStations)
-                    .filter { !it.isCluster }
-                    .distinctBy { it.id }
-                    .map { mergeWithDetails(it, anchor) }
+                    .map { mergeWithDetails(it, gps) }
                     .filter { (it.distanceKm ?: Double.MAX_VALUE) <= 5.5 }
-                combined.sortedWith(
-                    compareBy<MapStation> { it.price == null }
-                        .thenBy { it.price ?: Double.MAX_VALUE }
-                        .thenBy { it.distanceKm ?: Double.MAX_VALUE }
-                )
             }
-            ListMode.CHEAPEST_RADIUS -> {
-                val combined = (rawRadiusStations + rawMapStations)
+            ListMode.RADIUS -> {
+                val gps = state.userLocation ?: FueloUiState.DEFAULT_ANCHOR
+                (rawRadiusStations + rawMapStations)
                     .filter { !it.isCluster }
                     .distinctBy { it.id }
-                    .map { mergeWithDetails(it, anchor) }
+                    .map { mergeWithDetails(it, gps) }
                     .filter { (it.distanceKm ?: Double.MAX_VALUE) <= state.radiusKm }
-                combined.sortedWith(
-                    compareBy<MapStation> { it.price == null }
-                        .thenBy { it.price ?: Double.MAX_VALUE }
-                        .thenBy { it.distanceKm ?: Double.MAX_VALUE }
-                )
             }
             ListMode.CITY -> {
                 val cityRadius = state.selectedCity?.radiusKm ?: 12.0
-                val combined = (rawRadiusStations + rawMapStations)
+                (rawRadiusStations + rawMapStations)
                     .filter { !it.isCluster }
                     .distinctBy { it.id }
                     .map { mergeWithDetails(it, anchor) }
                     .filter { (it.distanceKm ?: Double.MAX_VALUE) <= cityRadius }
-                combined.sortedWith(
-                    compareBy<MapStation> { it.price == null }
-                        .thenBy { it.price ?: Double.MAX_VALUE }
-                        .thenBy { it.distanceKm ?: Double.MAX_VALUE }
-                )
             }
         }
+
+        val sourceForList = when (state.sortOrder) {
+            SortOrder.CHEAPEST -> rawForScope.sortedWith(
+                compareBy<MapStation> { it.price == null }
+                    .thenBy { it.price ?: Double.MAX_VALUE }
+                    .thenBy { it.distanceKm ?: Double.MAX_VALUE }
+            )
+            SortOrder.CLOSEST -> rawForScope.sortedBy { it.distanceKm ?: Double.MAX_VALUE }
+        }
+
+        val onlyClustersInView = state.listMode == ListMode.MAP_VIEW &&
+            sourceForList.isEmpty() &&
+            rawMapStations.any { it.isCluster }
 
         val cheapestId = sourceForList
             .filter { it.price != null }
@@ -543,6 +598,7 @@ class FueloViewModel(
             it.copy(
                 mapStations = mergedMap,
                 listStations = sourceForList,
+                hasOnlyClustersInView = onlyClustersInView,
                 cheapestStationId = cheapestId,
                 selectedStation = updatedSelected
             )

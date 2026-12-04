@@ -22,10 +22,15 @@ enum class FuelType(
 }
 
 enum class ListMode(val label: String) {
+    MAP_VIEW("In View"),
     NEARBY("Nearby"),
-    CHEAPEST_NEARBY("Cheapest"),
-    CHEAPEST_RADIUS("In Radius"),
+    RADIUS("In Radius"),
     CITY("City")
+}
+
+enum class SortOrder(val label: String) {
+    CHEAPEST("Cheapest"),
+    CLOSEST("Closest")
 }
 
 data class GeoPointData(
@@ -38,7 +43,11 @@ data class GeoBounds(
     val latMax: Double,
     val lonMin: Double,
     val lonMax: Double
-)
+) {
+    fun contains(lat: Double, lon: Double): Boolean {
+        return lat in latMin..latMax && lon in lonMin..lonMax
+    }
+}
 
 data class StationPriceDetail(
     val stationId: Int,
